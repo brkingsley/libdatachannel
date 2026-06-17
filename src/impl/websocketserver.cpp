@@ -50,7 +50,7 @@ WebSocketServer::WebSocketServer(Configuration config_)
 	tcpServer = std::make_unique<TcpServer>(config.port, bindAddress);
 
 	// Create server thread
-	mThread = std::thread(&WebSocketServer::runLoop, this);
+	mThread = utils::make_thread(&WebSocketServer::runLoop, this);
 }
 
 WebSocketServer::~WebSocketServer() {

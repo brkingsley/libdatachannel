@@ -13,15 +13,19 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstring>
 #include <functional>
 #include <iterator>
 #include <sstream>
+#include <system_error>
 #include <thread>
 
 #if defined(_WIN32)
 #include <windows.h>
 
 typedef HRESULT(WINAPI *pfnSetThreadDescription)(HANDLE, PCWSTR);
+#else
+#include <pthread.h>
 #endif
 #if defined(__linux__)
 #include <sys/prctl.h> // for prctl(PR_SET_NAME)
@@ -179,5 +183,54 @@ namespace this_thread {
 void set_name(const string &name) { thread_set_name_self(name.c_str()); }
 
 } // namespace this_thread
+
+#if !defined(_WIN32)
+
+namespace detail {
+
+constexpr size_t THREAD_STACK_SIZE = 256 * 1024; // 256 KB
+
+static void *thread_trampoline(void *arg) {
+	// Hold ownership in unique_ptr so the callable is freed even if call()
+	// throws and we rethrow below.
+	std::unique_ptr<ThreadCallable> callable(static_cast<ThreadCallable *>(arg));
+	try {
+		callable->call();
+	} catch (const std::exception &e) {
+		PLOG_FATAL << "Uncaught exception in worker thread: " << e.what();
+		throw;
+	} catch (...) {
+		PLOG_FATAL << "Uncaught non-standard exception in worker thread";
+		throw;
+	}
+	return nullptr;
+}
+
+std::thread start_thread(std::unique_ptr<ThreadCallable> callable) {
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	pthread_attr_setstacksize(&attr, THREAD_STACK_SIZE);
+
+	pthread_t handle;
+	int rc = pthread_create(&handle, &attr, thread_trampoline, callable.get());
+	pthread_attr_destroy(&attr);
+
+	if (rc != 0)
+		throw std::system_error(rc, std::system_category(), "pthread_create failed");
+
+	callable.release(); // ownership transferred to thread_trampoline
+
+	// Adopt the pthread_t into a std::thread.
+	// On POSIX (libstdc++ / libc++) std::thread stores only the native handle (pthread_t).
+	std::thread t;
+	static_assert(sizeof(t) == sizeof(pthread_t),
+	              "std::thread layout assumption violated on this platform");
+	std::memcpy(std::addressof(t), std::addressof(handle), sizeof(pthread_t));
+	return t;
+}
+
+} // namespace detail
+
+#endif // !defined(_WIN32)
 
 } // namespace rtc::impl::utils

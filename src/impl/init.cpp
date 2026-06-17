@@ -41,7 +41,7 @@ struct Init::TokenPayload {
 	}
 
 	~TokenPayload() {
-		std::thread t(
+		auto t = utils::make_thread(
 		    [](std::promise<void> promise) {
 			    utils::this_thread::set_name("RTC cleanup");
 			    try {
@@ -82,12 +82,14 @@ init_token Init::token() {
 	return *mGlobal;
 }
 
-void Init::preload() {
+bool Init::preload() {
 	std::lock_guard lock(mMutex);
 	if (!mGlobal) {
 		mGlobal = std::make_shared<TokenPayload>(&mCleanupFuture);
 		mWeak = *mGlobal;
+		return true;
 	}
+	return false;
 }
 
 std::shared_future<void> Init::cleanup() {

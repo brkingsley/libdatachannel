@@ -31,6 +31,7 @@ std::unordered_map<int, shared_ptr<Track>> trackMap;
 #if RTC_ENABLE_MEDIA
 std::unordered_map<int, shared_ptr<RtcpSrReporter>> rtcpSrReporterMap;
 std::unordered_map<int, shared_ptr<RtpPacketizationConfig>> rtpConfigMap;
+std::unordered_map<int, shared_ptr<RtcpReceivingSession>> rtcpReceivingSessionMap;
 #endif
 #if RTC_ENABLE_WEBSOCKET
 std::unordered_map<int, shared_ptr<WebSocket>> webSocketMap;
@@ -120,6 +121,7 @@ void eraseTrack(int tr) {
 #if RTC_ENABLE_MEDIA
 	rtcpSrReporterMap.erase(tr);
 	rtpConfigMap.erase(tr);
+	rtcpReceivingSessionMap.erase(tr);
 #endif
 	userPointerMap.erase(tr);
 }
@@ -131,9 +133,10 @@ size_t eraseAll() {
 	trackMap.clear();
 	peerConnectionMap.clear();
 #if RTC_ENABLE_MEDIA
-	count += rtcpSrReporterMap.size() + rtpConfigMap.size();
+	count += rtcpSrReporterMap.size() + rtpConfigMap.size() + rtcpReceivingSessionMap.size();
 	rtcpSrReporterMap.clear();
 	rtpConfigMap.clear();
+	rtcpReceivingSessionMap.clear();
 #endif
 #if RTC_ENABLE_WEBSOCKET
 	count += webSocketMap.size() + webSocketServerMap.size();
@@ -168,6 +171,7 @@ void eraseChannel(int id) {
 #if RTC_ENABLE_MEDIA
 		rtcpSrReporterMap.erase(id);
 		rtpConfigMap.erase(id);
+		rtcpReceivingSessionMap.erase(id);
 #endif
 		return;
 	}
@@ -261,6 +265,20 @@ shared_ptr<RtpPacketizationConfig> getRtpConfig(int id) {
 void emplaceRtpConfig(shared_ptr<RtpPacketizationConfig> ptr, int tr) {
 	std::lock_guard lock(mutex);
 	rtpConfigMap.emplace(std::make_pair(tr, ptr));
+}
+
+shared_ptr<RtcpReceivingSession> getRtcpReceivingSession(int tr) {
+	std::lock_guard lock(mutex);
+	if (auto it = rtcpReceivingSessionMap.find(tr); it != rtcpReceivingSessionMap.end()) {
+		return it->second;
+	} else {
+		throw std::invalid_argument("RTCP receiving session ID does not exist");
+	}
+}
+
+void emplaceRtcpReceivingSession(shared_ptr<RtcpReceivingSession> ptr, int tr) {
+	std::lock_guard lock(mutex);
+	rtcpReceivingSessionMap.emplace(std::make_pair(tr, ptr));
 }
 
 shared_ptr<RtpPacketizationConfig>
@@ -410,6 +428,12 @@ int rtcCreatePeerConnection(const rtcConfiguration *config) {
 		}
 
 		c.certificateType = static_cast<CertificateType>(config->certificateType);
+		if (config->certificatePemFile)
+			c.certificatePemFile = string(config->certificatePemFile);
+		if (config->keyPemFile)
+			c.keyPemFile = string(config->keyPemFile);
+		if (config->keyPemPass)
+			c.keyPemPass = string(config->keyPemPass);
 		c.iceTransportPolicy = static_cast<TransportPolicy>(config->iceTransportPolicy);
 		c.enableIceTcp = config->enableIceTcp;
 		c.enableIceUdpMux = config->enableIceUdpMux;
@@ -1339,6 +1363,21 @@ int rtcSetVP8Packetizer(int tr, const rtcPacketizerInit *init) {
 	});
 }
 
+int rtcSetVP9Packetizer(int tr, const rtcPacketizerInit *init) {
+	return wrap([&] {
+		auto track = getTrack(tr);
+		// create RTP configuration
+		auto rtpConfig = createRtpPacketizationConfig(init);
+		emplaceRtpConfig(rtpConfig, tr);
+		// create packetizer
+		auto maxFragmentSize =
+		    init && init->maxFragmentSize ? init->maxFragmentSize : RTC_DEFAULT_MAX_FRAGMENT_SIZE;
+		auto packetizer = std::make_shared<VP9RtpPacketizer>(rtpConfig, maxFragmentSize);
+		track->setMediaHandler(packetizer);
+		return RTC_ERR_SUCCESS;
+	});
+}
+
 int rtcSetOpusPacketizer(int tr, const rtcPacketizerInit *init) {
 	return wrap([&] {
 		auto track = getTrack(tr);
@@ -1424,6 +1463,24 @@ int rtcSetH265Depacketizer(int tr, rtcNalUnitSeparator nalSeparator) {
 	});
 }
 
+int rtcSetVP8Depacketizer(int tr) {
+	return wrap([&] {
+		auto track = getTrack(tr);
+		auto depacketizer = std::make_shared<VP8RtpDepacketizer>();
+		track->setMediaHandler(depacketizer);
+		return RTC_ERR_SUCCESS;
+	});
+}
+
+int rtcSetVP9Depacketizer(int tr) {
+	return wrap([&] {
+		auto track = getTrack(tr);
+		auto depacketizer = std::make_shared<VP9RtpDepacketizer>();
+		track->setMediaHandler(depacketizer);
+		return RTC_ERR_SUCCESS;
+	});
+}
+
 int rtcSetOpusDepacketizer(int tr) {
 	return wrap([&] {
 		auto track = getTrack(tr);
@@ -1442,11 +1499,39 @@ int rtcSetAACDepacketizer(int tr) {
 	});
 }
 
+int rtcSetPCMUDepacketizer(int tr) {
+	return wrap([&] {
+		auto track = getTrack(tr);
+		auto depacketizer = std::make_shared<PCMURtpDepacketizer>();
+		track->setMediaHandler(depacketizer);
+		return RTC_ERR_SUCCESS;
+	});
+}
+
+int rtcSetPCMADepacketizer(int tr) {
+	return wrap([&] {
+		auto track = getTrack(tr);
+		auto depacketizer = std::make_shared<PCMARtpDepacketizer>();
+		track->setMediaHandler(depacketizer);
+		return RTC_ERR_SUCCESS;
+	});
+}
+
+int rtcSetG722Depacketizer(int tr) {
+	return wrap([&] {
+		auto track = getTrack(tr);
+		auto depacketizer = std::make_shared<G722RtpDepacketizer>();
+		track->setMediaHandler(depacketizer);
+		return RTC_ERR_SUCCESS;
+	});
+}
+
 int rtcChainRtcpReceivingSession(int tr) {
 	return wrap([&] {
 		auto track = getTrack(tr);
 		auto session = std::make_shared<rtc::RtcpReceivingSession>();
 		track->chainMediaHandler(session);
+		emplaceRtcpReceivingSession(session, tr);
 		return RTC_ERR_SUCCESS;
 	});
 }
@@ -1552,6 +1637,18 @@ int rtcGetLastTrackSenderReportTimestamp(int id, uint32_t *timestamp) {
 	});
 }
 
+int rtcGetTrackRtcpSyncTimestamps(int tr, uint64_t *rtpTimestamp, uint64_t *ntpTimestamp) {
+	return wrap([&] {
+		auto session = getRtcpReceivingSession(tr);
+		auto timestamps = session->getSyncTimestamps();
+		if (rtpTimestamp)
+			*rtpTimestamp = timestamps.rtpTimestamp;
+		if (ntpTimestamp)
+			*ntpTimestamp = timestamps.ntpTimestamp;
+		return RTC_ERR_SUCCESS;
+	});
+}
+
 int rtcGetTrackPayloadTypesForCodec(int tr, const char *ccodec, int *buffer, int size) {
 	return wrap([&] {
 		auto track = getTrack(tr);
@@ -1628,6 +1725,24 @@ int rtcSetSsrcForType(const char *mediaType, const char *sdp, char *buffer, cons
 	});
 }
 
+int rtcGetPayloadTypesForCodec(const char *sdp, const char *ccodec, int *buffer, int size) {
+	return wrap([&] {
+		auto codec = lowercased(string(ccodec));
+		auto description = Description(string(sdp), "unspec");
+		auto mediaCount = description.mediaCount();
+		std::vector<int> payloadTypes;
+		for (int i = 0; i < mediaCount; i++) {
+			if (std::holds_alternative<Description::Media *>(description.media(i))) {
+				auto media = std::get<Description::Media *>(description.media(i));
+				for (int pt : media->payloadTypes())
+					if (lowercased(media->rtpMap(pt)->format) == codec)
+						payloadTypes.push_back(pt);
+			}
+		}
+		return copyAndReturn(payloadTypes, buffer, size);
+	});
+}
+
 int rtcSetNeedsToSendRtcpSr(int) {
 	// Dummy
 	return RTC_ERR_SUCCESS;
@@ -1662,6 +1777,11 @@ int rtcCreateWebSocketEx(const char *url, const rtcWsConfiguration *config) {
 		for (int i = 0; i < config->protocolsCount; ++i)
 			c.protocols.emplace_back(string(config->protocols[i]));
 
+		if (config->tcpConnectionTimeoutMs > 0)
+			c.tcpConnectionTimeout = milliseconds(config->tcpConnectionTimeoutMs);
+		else if (config->tcpConnectionTimeoutMs < 0)
+			c.tcpConnectionTimeout = milliseconds::zero(); // setting to 0 disables,
+			                                            // not setting keeps default
 		if (config->connectionTimeoutMs > 0)
 			c.connectionTimeout = milliseconds(config->connectionTimeoutMs);
 		else if (config->connectionTimeoutMs < 0)
@@ -1828,11 +1948,12 @@ int rtcSetSctpSettings(const rtcSctpSettings *settings) {
 	});
 }
 
-void rtcPreload() {
+bool rtcPreload() {
 	try {
-		rtc::Preload();
+		return rtc::Preload();
 	} catch (const std::exception &e) {
 		PLOG_ERROR << e.what();
+		return false;
 	}
 }
 

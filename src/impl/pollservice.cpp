@@ -34,7 +34,7 @@ void PollService::start() {
 	mSocks = std::make_unique<SocketMap>();
 	mInterrupter = std::make_unique<PollInterrupter>();
 	mStopped = false;
-	mThread = std::thread(&PollService::runLoop, this);
+	mThread = utils::make_thread(&PollService::runLoop, this);
 }
 
 void PollService::join() {

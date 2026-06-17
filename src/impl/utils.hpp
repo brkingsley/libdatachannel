@@ -14,8 +14,12 @@
 #include <climits>
 #include <limits>
 #include <map>
+#include <memory>
 #include <random>
 #include <stdexcept>
+#include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace rtc::impl::utils {
@@ -82,6 +86,44 @@ namespace this_thread {
 void set_name(const string &name);
 
 } // namespace this_thread
+
+#if !defined(_WIN32)
+namespace detail {
+
+struct ThreadCallable {
+	virtual void call() = 0;
+	virtual ~ThreadCallable() = default;
+};
+
+// Stores F and all Args in a tuple; invoked exactly once via move semantics.
+template <typename Tuple>
+struct BoundCallable final : ThreadCallable {
+	std::unique_ptr<Tuple> args;
+	explicit BoundCallable(Tuple *t) : args(t) {}
+	void call() override {
+		std::apply([](auto &&...a) { std::invoke(std::forward<decltype(a)>(a)...); },
+		           std::move(*args));
+	}
+};
+
+std::thread start_thread(std::unique_ptr<ThreadCallable> callable);
+
+} // namespace detail
+#endif
+
+// Creates a std::thread with a 256 KB stack on POSIX; default stack on Windows.
+template <typename F, typename... Args>
+std::thread make_thread(F &&f, Args &&...args) {
+#if !defined(_WIN32)
+	using Tuple = std::tuple<std::decay_t<F>, std::decay_t<Args>...>;
+	auto task = std::unique_ptr<detail::ThreadCallable>(
+	    new detail::BoundCallable<Tuple>(
+	        new Tuple(std::forward<F>(f), std::forward<Args>(args)...)));
+	return detail::start_thread(std::move(task));
+#else
+	return std::thread(std::forward<F>(f), std::forward<Args>(args)...);
+#endif
+}
 
 } // namespace rtc::impl::utils
 

@@ -597,19 +597,54 @@ void RtcpRemb::setBitrate(unsigned int numSSRC, unsigned int in_bitrate) {
 	}
 
 	// "length" in packet is one less than the number of 32 bit words in the packet.
-	header.header.setLength(uint16_t((offsetof(RtcpRemb, _ssrc) / sizeof(uint32_t)) - 1 + numSSRC));
+	header.header.setLength(uint16_t((offsetof(RtcpRemb, _ssrcs) / sizeof(uint32_t)) + numSSRC - 1));
 
 	_bitrate = htonl((numSSRC << (32u - 8u)) | (exp << (32u - 8u - 6u)) | in_bitrate);
 }
 
-void RtcpRemb::setSsrc(int iterator, SSRC newSssrc) { _ssrc[iterator] = htonl(newSssrc); }
+SSRC RtcpRemb::getSSRC(int num) const {
+    if (num < 0 || num >= getSSRCCount())
+        throw std::out_of_range("SSRC num out of range");
+    return ntohl(_ssrcs[num]);
+}
+void RtcpRemb::setSSRC(int num, SSRC newSsrc) {
+    if (num < 0 || num >= getSSRCCount())
+        throw std::out_of_range("SSRC num out of range");
+    _ssrcs[num] = htonl(newSsrc);
+}
 
-unsigned int RtcpRemb::getNumSSRC() { return ntohl(_bitrate) >> 24u; }
+bool RtcpRemb::hasValidId() const {
+	return _id[0] == 'R' && _id[1] == 'E' && _id[2] == 'M' && _id[3] == 'B';
+}
 
-unsigned int RtcpRemb::getBitrate() {
+int RtcpRemb::getSSRCCount() const {
+	return std::min(
+		int(ntohl(_bitrate) >> 24u),
+		std::max(int(header.header.length() + 1 - offsetof(RtcpRemb, _ssrcs) / sizeof(uint32_t)), 0));
+}
+
+unsigned int RtcpRemb::getBitrate() const {
 	uint32_t br = ntohl(_bitrate);
 	uint8_t exp = (br << 8u) >> 26u;
 	return (br & 0x3FFFF) * static_cast<unsigned int>(pow(2, exp));
+}
+
+void RtcpRemb::setSsrc(int num, SSRC newSsrc) {
+    if (num < 0 || num >= getSSRCCount())
+		throw std::out_of_range("SSRC num out of range");
+    _ssrcs[num] = htonl(newSsrc);
+}
+
+unsigned int RtcpRemb::getNumSSRC() const {
+	return unsigned(getSSRCCount());
+}
+
+unsigned int RtcpRemb::getNumSSRC() {
+	return unsigned(getSSRCCount());
+}
+
+unsigned int RtcpRemb::getBitrate() {
+	return std::as_const(*this).getBitrate();
 }
 
 unsigned int RtcpPli::Size() { return sizeof(RtcpFbHeader); }
@@ -622,14 +657,38 @@ void RtcpPli::preparePacket(SSRC messageSSRC) {
 
 void RtcpPli::log() const { header.log(); }
 
-unsigned int RtcpFir::Size() { return sizeof(RtcpFbHeader) + sizeof(RtcpFirPart); }
+SSRC RtcpFirFci::getSSRC() const { return ntohl(_ssrc); }
 
-void RtcpFir::preparePacket(SSRC messageSSRC, uint8_t seqNo) {
-	header.header.prepareHeader(206, 4, 2 + 2 * 1);
-	header.setPacketSenderSSRC(messageSSRC);
-	header.setMediaSourceSSRC(messageSSRC);
-	parts[0].ssrc = htonl(messageSSRC);
-	parts[0].seqNo = seqNo;
+uint8_t RtcpFirFci::getSeqNo() const { return _seqNo; }
+
+void RtcpFirFci::preparePacket(SSRC ssrc, uint8_t seqNo) {
+	_ssrc = htonl(ssrc);
+	_seqNo = seqNo;
+	_dummy1 = 0;
+	_dummy2 = 0;
+}
+
+size_t RtcpFir::SizeWithFcis(int count) {
+	return sizeof(RtcpFir) + (count - 1) * sizeof(RtcpFirFci);
+}
+
+int RtcpFir::getFciCount() const {
+	return int((header.header.lengthInBytes() - sizeof(RtcpFbHeader)) / sizeof(RtcpFirFci));
+}
+
+const RtcpFirFci *RtcpFir::getFci(int num) const {
+	if (num < 0 || num >= getFciCount())
+		return nullptr;
+	return &_fcis[num];
+}
+
+void RtcpFir::preparePacket(SSRC senderSSRC, const std::vector<RtcpFirFci> &fcis) {
+	header.header.prepareHeader(
+	    206, 4, uint16_t((offsetof(RtcpFir, _fcis) / sizeof(uint32_t)) + (2 * fcis.size()) - 1));
+	header.setPacketSenderSSRC(senderSSRC);
+	header.setMediaSourceSSRC(0);
+	for (size_t i = 0; i < fcis.size(); ++i)
+		_fcis[i] = fcis[i];
 }
 
 void RtcpFir::log() const { header.log(); }
@@ -688,6 +747,42 @@ bool RtcpNack::addMissingPacket(unsigned int *fciCount, uint16_t *fciPID, uint16
 		parts[(*fciCount) - 1].setBlp(blp | newBit);
 		return false;
 	}
+}
+
+size_t RtcpApp::SizeWithData(size_t dataLength) {
+	return sizeof(RtcpHeader) + sizeof(SSRC) + 4 + dataLength;
+}
+
+SSRC RtcpApp::ssrc() const { return ntohl(_ssrc); }
+
+uint8_t RtcpApp::subtype() const { return header.reportCount(); }
+
+RtcpAppName RtcpApp::name() const { return {_name[0], _name[1], _name[2], _name[3]}; }
+
+const char *RtcpApp::data() const { return _data; }
+
+size_t RtcpApp::dataSize() const {
+	size_t totalSize = header.lengthInBytes();
+	size_t headerAndName = sizeof(RtcpHeader) + sizeof(SSRC) + 4;
+	return totalSize > headerAndName ? totalSize - headerAndName : 0;
+}
+
+void RtcpApp::preparePacket(SSRC ssrc, const RtcpAppName &name, uint8_t subtype, size_t dataLength) {
+	uint16_t lengthField =
+	    uint16_t((sizeof(SSRC) + 4 + dataLength) / 4); // in 32-bit words, minus 1 for header
+	header.prepareHeader(204, subtype, lengthField);
+	setSSRC(ssrc);
+	setName(name);
+}
+
+void RtcpApp::setSSRC(SSRC ssrc) { _ssrc = htonl(ssrc); }
+
+void RtcpApp::setName(const RtcpAppName &name) { std::memcpy(_name, name.data(), 4); }
+
+void RtcpApp::log() const {
+	header.log();
+	PLOG_VERBOSE << "RTCP APP: ssrc=" << ssrc() << ", subtype=" << unsigned(subtype())
+	             << ", name=" << name();
 }
 
 uint16_t RtpRtx::getOriginalSeqNo() const { return ntohs(*(uint16_t *)(header.getBody())); }
