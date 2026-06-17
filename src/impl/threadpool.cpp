@@ -28,7 +28,7 @@ int ThreadPool::count() const {
 void ThreadPool::spawn(int count) {
 	std::unique_lock lock(mWorkersMutex);
 	while (count-- > 0)
-		mWorkers.emplace_back(std::bind(&ThreadPool::run, this));
+		mWorkers.push_back(utils::make_thread(std::bind(&ThreadPool::run, this)));
 }
 
 void ThreadPool::join() {

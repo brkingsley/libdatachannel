@@ -400,7 +400,7 @@ IceTransport::MainLoopWrapper::MainLoopWrapper()
 	if (!mMainLoop)
 		throw std::runtime_error("Failed to create the glib main loop");
 
-	mThread = std::thread(g_main_loop_run, mMainLoop.get());
+	mThread = utils::make_thread(g_main_loop_run, mMainLoop.get());
 }
 
 IceTransport::MainLoopWrapper::~MainLoopWrapper() {

@@ -1227,7 +1227,7 @@ void PeerConnection::processRemoteCandidate(Candidate candidate) {
 		// We don't use the thread pool because we have no control on the timeout
 		if ((iceTransport = std::atomic_load(&mIceTransport))) {
 			weak_ptr<IceTransport> weakIceTransport{iceTransport};
-			std::thread t([weakIceTransport, candidate = std::move(candidate)]() mutable {
+			auto t = utils::make_thread([weakIceTransport, candidate = std::move(candidate)]() mutable {
 				utils::this_thread::set_name("RTC resolver");
 				if (candidate.resolve(Candidate::ResolveMode::Lookup))
 					if (auto iceTransport = weakIceTransport.lock())

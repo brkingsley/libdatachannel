@@ -41,7 +41,7 @@ struct Init::TokenPayload {
 	}
 
 	~TokenPayload() {
-		std::thread t(
+		auto t = utils::make_thread(
 		    [](std::promise<void> promise) {
 			    utils::this_thread::set_name("RTC cleanup");
 			    try {
